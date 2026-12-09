@@ -108,18 +108,37 @@ function extractInfoHash(magnet) {
 }
 
 function getDownloadUrl(item) {
+  // Trackarr's RSS link is a convenience URL. Rebuild the download request
+  // from its torrent ID + original detail-page URL so the resolver receives
+  // the exact inputs used by EXT.to's Get Magnet action.
   const link = typeof item.link === "string" ? item.link : "";
   const enclosure = item.enclosure && typeof item.enclosure === "object"
     ? item.enclosure["@_url"]
     : "";
   const value = String(link || enclosure || "").trim();
-  if (!value) return null;
 
   try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-    return url.toString();
-  } catch (_) {
+    const source = value ? new URL(value) : null;
+    const id = source && source.searchParams.get("id");
+    const detailUrl = String(item.guid || item.comments || "").trim();
+    if (id && TRACKARR_URL && detailUrl) {
+      const endpoint = new URL("ext-to/download", TRACKARR_URL.endsWith("/")
+        ? TRACKARR_URL
+        : TRACKARR_URL + "/");
+      endpoint.protocol = "https:";
+      endpoint.searchParams.set("apikey", TRACKARR_API_KEY);
+      endpoint.searchParams.set("id", id);
+      endpoint.searchParams.set("url", detailUrl);
+      return endpoint.toString();
+    }
+
+    if (!source || (source.protocol !== "https:" && source.protocol !== "http:")) return null;
+    if (source.host === new URL(TRACKARR_URL).host && source.protocol === "http:") {
+      source.protocol = "https:";
+    }
+    return source.toString();
+  } catch (error) {
+    console.error("Could not build Trackarr Get Magnet URL: " + error.message);
     return null;
   }
 }
@@ -190,9 +209,16 @@ async function resolveInfoHash(item) {
 
     const location = response.headers.get("location") || "";
     if (location) {
-      if (/^magnet:\?/i.test(location)) {
-        const hash = extractInfoHash(location);
-        if (hash) return hash;
+      let magnetLocation = location.trim();
+      try {
+        if (/%3A|%3F/i.test(magnetLocation)) magnetLocation = decodeURIComponent(magnetLocation);
+      } catch (_) {}
+      if (/^magnet:\?/i.test(magnetLocation)) {
+        const hash = extractInfoHash(magnetLocation);
+        if (hash) {
+          console.log("Trackarr Get Magnet succeeded for: " + String(item.title || "torrent").slice(0, 100));
+          return hash;
+        }
         console.error("Trackarr returned a magnet URL without a valid BTIH hash");
         return null;
       }
@@ -215,10 +241,21 @@ async function resolveInfoHash(item) {
     }
 
     const body = await response.text().catch(() => "");
-    const magnetMatch = body.match(/magnet:\?[^\s"'<>]+/i);
-    if (magnetMatch) {
-      const hash = extractInfoHash(magnetMatch[0]);
-      if (hash) return hash;
+    let bodyMagnet = body.match(/magnet:\?[^\s"'<>]+/i);
+    if (!bodyMagnet) {
+      try {
+        const json = JSON.parse(body);
+        if (typeof json.url === "string" && /^magnet:\?/i.test(json.url)) {
+          bodyMagnet = [json.url];
+        }
+      } catch (_) {}
+    }
+    if (bodyMagnet) {
+      const hash = extractInfoHash(bodyMagnet[0]);
+      if (hash) {
+        console.log("Trackarr Get Magnet succeeded from response body for: " + String(item.title || "torrent").slice(0, 100));
+        return hash;
+      }
     }
 
     const errorMatch = body.match(/<error\b[^>]*description="([^"]*)"/i);
