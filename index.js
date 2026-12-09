@@ -16,7 +16,7 @@ const parser = new XMLParser({
 
 const manifest = {
   id: "org.extto.stremio",
-  version: "1.0.5",
+  version: "1.0.6",
   name: "EXT.to",
   description: "Search EXT.to torrents through Trackarr",
   resources: ["stream"],
@@ -124,6 +124,41 @@ function getDownloadUrl(item) {
   }
 }
 
+function getReleaseDetails(filename) {
+  const upper = String(filename || "").toUpperCase();
+  const tags = [];
+  const quality = upper.match(/(?:2160P|4K|UHD|1080P|720P|480P)/);
+  if (quality) tags.push(/2160P|4K|UHD/.test(quality[0]) ? "4K UHD" : quality[0]);
+
+  const source = ["REMUX", "BLURAY", "BLU-RAY", "WEB-DL", "WEBDL", "WEBRIP", "HDTV", "DVDRIP"]
+    .find(function (tag) { return upper.includes(tag); });
+  if (source) tags.push(source.replace("BLURAY", "BluRay").replace("BLU-RAY", "BluRay"));
+
+  if (upper.includes("IMAX")) tags.push("IMAX");
+  if (upper.includes("HDR10+")) tags.push("HDR10+");
+  else if (upper.includes("HDR")) tags.push("HDR");
+  if (upper.includes("DOLBY VISION") || upper.includes("DV")) tags.push("Dolby Vision");
+
+  const technical = [];
+  ["AV1", "X265", "H265", "HEVC", "X264", "H264", "AVC", "DTS-HD", "DTS", "TRUEHD", "ATMOS", "AAC"]
+    .forEach(function (tag) {
+      if (upper.includes(tag) && !technical.includes(tag)) technical.push(tag);
+    });
+
+  return {
+    heading: tags.length ? tags.join(" • ") : "EXT.to result",
+    technical: technical.join(" • ")
+  };
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  return value >= 1024 ** 3
+    ? (value / (1024 ** 3)).toFixed(2) + " GB"
+    : (value / (1024 ** 2)).toFixed(0) + " MB";
+}
+
 async function resolveInfoHash(item) {
   const downloadUrl = getDownloadUrl(item);
   if (!downloadUrl) {
@@ -167,7 +202,19 @@ builder.defineStreamHandler(async function (_args) {
     const items = await searchExtTo(title);
     console.log("Trackarr returned " + items.length + " torrent rows");
 
-    const candidates = items.slice(0, 20);
+    const candidates = items
+      .slice()
+      .sort(function (a, b) {
+        const getSeeds = function (item) {
+          const raw = item["torznab:attr"];
+          const attrs = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+          const seed = attrs.find(function (attr) { return attr && attr["@_name"] === "seeders"; });
+          return Number(seed && seed["@_value"] || 0);
+        };
+        return getSeeds(b) - getSeeds(a);
+      })
+      .slice(0, 20);
+
     const resolved = await Promise.all(candidates.map(async function (item) {
       try {
         const infoHash = await resolveInfoHash(item);
@@ -193,18 +240,31 @@ builder.defineStreamHandler(async function (_args) {
         }
       }
 
-      const titleText = String(item.title || title).trim();
+      const filename = String(item.title || title).trim();
+      const details = getReleaseDetails(filename);
       const sizeBytes = Number(item.size || attrMap.size || 0);
-      const sizeText = Number.isFinite(sizeBytes) && sizeBytes > 0
-        ? "Size: " + (sizeBytes / (1024 ** 3)).toFixed(2) + " GB"
-        : null;
-      const seedersText = attrMap.seeders ? "Seeders: " + attrMap.seeders : null;
+      const seeders = Number(attrMap.seeders || 0);
+      const leechers = Number(attrMap.peers || 0);
+      const stats = [
+        sizeBytes > 0 ? "💾 " + formatBytes(sizeBytes) : null,
+        "👤 " + seeders,
+        leechers > 0 ? "⬇ " + leechers : null,
+        "EXT.to"
+      ].filter(Boolean).join(" • ");
 
       streams.push({
         infoHash: result.infoHash,
         name: "EXT.to",
-        title: [titleText, seedersText, sizeText].filter(Boolean).join("\n"),
-        behaviorHints: { bingeGroup: "extto" }
+        title: [
+          details.heading,
+          filename,
+          details.technical || null,
+          stats
+        ].filter(Boolean).join("\n"),
+        behaviorHints: {
+          bingeGroup: "extto",
+          filename: filename
+        }
       });
     }
 
