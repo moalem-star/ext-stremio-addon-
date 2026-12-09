@@ -49,12 +49,21 @@ async function searchExtTo(title) {
   url.searchParams.set("q", title);
   url.searchParams.set("apikey", TRACKARR_API_KEY);
 
-  const response = await fetch(url.toString(), {
-    headers: { Accept: "application/xml, application/rss+xml, text/xml" },
-    signal: AbortSignal.timeout(90000)
-  });
+  const startedAt = Date.now();
+  console.log("Trackarr search request: " + url.origin + url.pathname + "?t=search&q=" + encodeURIComponent(title));
+  let response;
+  try {
+    response = await fetch(url.toString(), {
+      headers: { Accept: "application/xml, application/rss+xml, text/xml" },
+      signal: AbortSignal.timeout(240000)
+    });
+  } catch (error) {
+    console.error("Trackarr search connection failed after " + Math.round((Date.now() - startedAt) / 1000) + "s: " + error.message);
+    throw error;
+  }
 
   const xml = await response.text();
+  console.log("Trackarr search response: HTTP " + response.status + " after " + Math.round((Date.now() - startedAt) / 1000) + "s (" + xml.length + " bytes)");
   if (!response.ok) {
     throw new Error("Trackarr HTTP " + response.status + ": " + xml.slice(0, 200));
   }
