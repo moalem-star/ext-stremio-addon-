@@ -16,7 +16,7 @@ const parser = new XMLParser({
 
 const manifest = {
   id: "org.extto.stremio",
-  version: "1.0.6",
+  version: "1.0.7",
   name: "EXT.to",
   description: "Search EXT.to torrents through Trackarr",
   resources: ["stream"],
@@ -166,24 +166,73 @@ async function resolveInfoHash(item) {
     return null;
   }
 
-  const response = await fetch(downloadUrl, {
-    method: "GET",
-    redirect: "manual",
-    signal: AbortSignal.timeout(60000)
-  });
-
-  const location = response.headers.get("location") || "";
-  const hashFromRedirect = extractInfoHash(location);
-  if (hashFromRedirect) return hashFromRedirect;
-
-  if (response.status === 200) {
-    const body = await response.text();
-    const match = body.match(/magnet:\?[^\s"'<>]+/i);
-    if (match) return extractInfoHash(match[0]);
+  let current;
+  try {
+    current = new URL(downloadUrl);
+    const trackarrHost = new URL(TRACKARR_URL).host;
+    // Render terminates TLS at its proxy. Trackarr may construct its own
+    // download URL with http:// unless Express trusts the proxy.
+    if (current.host === trackarrHost && current.protocol === "http:") {
+      current.protocol = "https:";
+    }
+  } catch (error) {
+    console.error("Invalid Trackarr download URL: " + error.message);
+    return null;
   }
 
-  console.error("Magnet resolution failed; HTTP " + response.status +
-    "; redirect location present: " + Boolean(location));
+  for (let hop = 0; hop < 6; hop++) {
+    const response = await fetch(current.toString(), {
+      method: "GET",
+      redirect: "manual",
+      headers: { Accept: "application/xml, text/xml, */*" },
+      signal: AbortSignal.timeout(60000)
+    });
+
+    const location = response.headers.get("location") || "";
+    if (location) {
+      if (/^magnet:\?/i.test(location)) {
+        const hash = extractInfoHash(location);
+        if (hash) return hash;
+        console.error("Trackarr returned a magnet URL without a valid BTIH hash");
+        return null;
+      }
+
+      let next;
+      try {
+        next = new URL(location, current);
+      } catch (_) {
+        next = null;
+      }
+
+      if (next && (next.protocol === "http:" || next.protocol === "https:")) {
+        // Follow Render's HTTP -> HTTPS redirect, then Trackarr's magnet redirect.
+        if (next.host === new URL(TRACKARR_URL).host && next.protocol === "http:") {
+          next.protocol = "https:";
+        }
+        current = next;
+        continue;
+      }
+    }
+
+    const body = await response.text().catch(() => "");
+    const magnetMatch = body.match(/magnet:\?[^\s"'<>]+/i);
+    if (magnetMatch) {
+      const hash = extractInfoHash(magnetMatch[0]);
+      if (hash) return hash;
+    }
+
+    const errorMatch = body.match(/<error\b[^>]*description="([^"]*)"/i);
+    console.error(
+      "Magnet resolution failed; HTTP " + response.status +
+      "; URL " + current.origin + current.pathname +
+      "; redirect: " + Boolean(location) +
+      (errorMatch ? "; Trackarr: " + errorMatch[1] : "") +
+      (body && !errorMatch ? "; response: " + body.slice(0, 240) : "")
+    );
+    return null;
+  }
+
+  console.error("Magnet resolution stopped after too many redirects");
   return null;
 }
 
@@ -215,15 +264,27 @@ builder.defineStreamHandler(async function (_args) {
       })
       .slice(0, 20);
 
-    const resolved = await Promise.all(candidates.map(async function (item) {
-      try {
-        const infoHash = await resolveInfoHash(item);
-        return infoHash ? { item: item, infoHash: infoHash } : null;
-      } catch (error) {
-        console.error("Magnet resolution error: " + error.message);
-        return null;
+    // Trackarr uses one persistent browser page per host. A small worker
+    // pool avoids flooding its serialized Cloudflare/browser session.
+    const resolved = new Array(candidates.length);
+    let nextCandidate = 0;
+    async function resolveWorker() {
+      while (true) {
+        const index = nextCandidate++;
+        if (index >= candidates.length) return;
+        const item = candidates[index];
+        try {
+          const infoHash = await resolveInfoHash(item);
+          resolved[index] = infoHash ? { item: item, infoHash: infoHash } : null;
+        } catch (error) {
+          console.error("Magnet resolution error: " + error.message);
+          resolved[index] = null;
+        }
       }
-    }));
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(3, candidates.length) }, resolveWorker)
+    );
 
     const streams = [];
     for (const result of resolved) {
