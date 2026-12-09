@@ -14,12 +14,13 @@ const parser = new XMLParser({
 
 const manifest = {
   id: "org.extto.stremio",
-  version: "1.0.1",
+  version: "1.0.2",
   name: "EXT.to",
   description: "Search EXT.to results through a Trackarr Torznab endpoint",
   resources: ["stream"],
   types: ["movie"],
-  idPrefixes: ["tt"]
+  idPrefixes: ["tt"],
+  catalogs: []
 };
 
 const builder = new addonBuilder(manifest);
@@ -92,7 +93,7 @@ async function searchExtTo(title) {
 }
 
 builder.defineStreamHandler(async ({ type, id }) => {
-  if (type !== "movie" || !/^tt\d+$/.test(id)) {
+  if (type !== "movie" || !/^tt\\d+$/.test(id)) {
     return { streams: [] };
   }
 
@@ -124,7 +125,7 @@ builder.defineStreamHandler(async ({ type, id }) => {
       streams.push({
         infoHash: infoHash.toLowerCase(),
         name: "EXT.to",
-        title: `${releaseTitle}\n${details}`,
+        title: `${releaseTitle}\\n${details}`,
         behaviorHints: {
           bingeGroup: "extto"
         }
