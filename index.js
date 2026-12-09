@@ -244,11 +244,11 @@ builder.defineStreamHandler(async function (_args) {
       const details = getReleaseDetails(filename);
       const sizeBytes = Number(item.size || attrMap.size || 0);
       const seeders = Number(attrMap.seeders || 0);
-      const leechers = Number(attrMap.peers || 0);
+      const peers = Number(attrMap.peers || 0);
       const stats = [
         sizeBytes > 0 ? "💾 " + formatBytes(sizeBytes) : null,
         "👤 " + seeders,
-        leechers > 0 ? "⬇ " + leechers : null,
+        peers > 0 ? "🤝 " + peers + " peers" : null,
         "EXT.to"
       ].filter(Boolean).join(" • ");
 
