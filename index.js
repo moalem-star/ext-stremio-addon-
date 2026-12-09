@@ -93,7 +93,7 @@ async function searchExtTo(title) {
 }
 
 builder.defineStreamHandler(async ({ type, id }) => {
-  if (type !== "movie" || !/^tt\\d+$/.test(id)) {
+  if (type !== "movie" || !/^tt\d+$/.test(id)) {
     return { streams: [] };
   }
 
@@ -125,7 +125,7 @@ builder.defineStreamHandler(async ({ type, id }) => {
       streams.push({
         infoHash: infoHash.toLowerCase(),
         name: "EXT.to",
-        title: `${releaseTitle}\\n${details}`,
+        title: `${releaseTitle}\n${details}`,
         behaviorHints: {
           bingeGroup: "extto"
         }
